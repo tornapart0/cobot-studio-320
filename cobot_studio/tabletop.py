@@ -58,7 +58,7 @@ class Tabletop:
         self.mj = mujoco
         self.model = mujoco.MjModel.from_xml_string(scene_xml())
         self.data = mujoco.MjData(self.model)
-        self.renderer = mujoco.Renderer(self.model,height=480,width=640)
+        self.renderer = mujoco.Renderer(self.model,height=240,width=320)
         self.pose = (0,)*6
         for _ in range(100):
             self.step(self.pose)

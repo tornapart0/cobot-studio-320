@@ -1,7 +1,8 @@
 # Point & Search
 
 The software stages are pointing direction capture, bounded camera search,
-candidate selection and confirmed-object centering. Grasp localization,
+candidate selection and confirmed-object centering. Candidates must be fully
+visible before selection, and each frame is processed once for motion. Grasp localization,
 approach planning, collision checking and three-finger gripper commands are
 pending. An aligned image does not establish a reachable or stable grasp.
 
@@ -31,6 +32,9 @@ model option runs the actual EfficientDet detector on the rendered RGB. Simple
 geometric shapes can be missed or misclassified. Initial testing classified part
 of the schematic robot as a person; person detections are excluded from candidates.
 The successful blue-target scenario uses RGB color detection.
+
+The simulator allows up to two seconds of frame latency and freezes on repeated
+frames. The real-camera path uses a 350 ms freshness limit.
 
 The MJCF robot matches the app's manufacturer-derived 2022 320 joint origins,
 axes and software limits. The simulator uses imposed joint poses, schematic

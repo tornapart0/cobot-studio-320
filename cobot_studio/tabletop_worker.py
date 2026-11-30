@@ -39,6 +39,7 @@ def main():
                 controls = dict(state)
             rgb = scene.render(controls['pose'])
             captured = time.monotonic()
+            height,width = rgb.shape[:2]
             stamp = max(previous+1,int(captured*1000))
             previous = stamp
             if controls['detector']=='Object model' and object_detector is not None:
@@ -48,10 +49,10 @@ def main():
                     box = detection.bounding_box
                     category = detection.categories[0]
                     x,y = max(0,box.origin_x),max(0,box.origin_y)
-                    right,bottom = min(640,box.origin_x+box.width),min(480,box.origin_y+box.height)
+                    right,bottom = min(width,box.origin_x+box.width),min(height,box.origin_y+box.height)
                     if right>x and bottom>y:
                         detected.append({'label':category.category_name,'score':category.score,
-                                         'box':[x/640,y/480,(right-x)/640,(bottom-y)/480]})
+                                         'box':[x/width,y/height,(right-x)/width,(bottom-y)/height]})
             elif controls['detector']=='Object model':
                 raise ValueError('Install object recognition before using the object-model test.')
             else:
@@ -68,9 +69,9 @@ def main():
             # Pixel overlays are added after detection and never fed into inference.
             for item in detected:
                 x,y,w,h = item['box']
-                cv2.rectangle(rgb,(int(x*640),int(y*480)),(int((x+w)*640),int((y+h)*480)),(80,230,100),2)
-                cv2.putText(rgb,item['label'],(int(x*640),max(15,int(y*480)-5)),cv2.FONT_HERSHEY_SIMPLEX,.5,(80,230,100),1)
-            cv2.putText(rgb,'SIMULATED WRIST RGB / SCRIPTED POINT',(12,26),cv2.FONT_HERSHEY_SIMPLEX,.55,(80,230,100),1)
+                cv2.rectangle(rgb,(int(x*width),int(y*height)),(int((x+w)*width),int((y+h)*height)),(80,230,100),2)
+                cv2.putText(rgb,item['label'],(int(x*width),max(15,int(y*height)-5)),cv2.FONT_HERSHEY_SIMPLEX,.5,(80,230,100),1)
+            cv2.putText(rgb,'SIMULATED WRIST RGB / SCRIPTED POINT',(6,15),cv2.FONT_HERSHEY_SIMPLEX,.3,(80,230,100),1)
             small = cv2.resize(rgb,(320,240))
             packet['ppm'] = base64.b64encode(b'P6\n320 240\n255\n'+small.tobytes()).decode('ascii')
             print(json.dumps(packet),flush=True)

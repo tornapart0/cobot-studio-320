@@ -101,3 +101,15 @@ class SearchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Simulated camera'):
             controller.search(SearchSession((0,)*6,(1,0),0),Camera(),threading.Event())
         self.assertEqual(controller.robot.sent,[])
+
+    def test_edge_clipped_candidates_are_not_offered(self):
+        session=SearchSession((0,)*6,(1,0),0)
+        packet=frame(0,True)
+        packet['objects'][0]['box']=[.95,.4,.05,.2]
+        self.assertEqual(session.candidate_objects(packet,(0,)*6),[])
+
+    def test_one_camera_frame_cannot_advance_search_twice(self):
+        session=SearchSession((0,)*6,(1,0),0)
+        session.target(frame(0),0)
+        pose=session.target(frame(.1),.1)
+        self.assertEqual(session.target(frame(.1),.2),pose)

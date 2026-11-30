@@ -29,7 +29,8 @@ def cross(a, b):
 def fresh_frame(packet, now):
     if not packet or not math.isfinite(packet.get('captured_at', float('nan'))):
         raise ValueError('Start the wrist camera first.')
-    if not 0 <= now - packet['captured_at'] <= .35:
+    age_limit = 2.0 if packet.get('simulation') else .35
+    if not 0 <= now - packet['captured_at'] <= age_limit:
         raise ValueError('Camera frames are stale. Search stopped.')
     return packet
 
@@ -107,6 +108,7 @@ class SearchSession:
         self.candidates = []
         self.selected = None
         self.last_time = None
+        self.last_frame_at = None
         self.started = now
         self.stable_since = None
         self.aligned_since = None
@@ -122,6 +124,8 @@ class SearchSession:
         result = []
         for detected in objects(packet):
             x,y,width,height = detected['box']
+            if min(x,y) < .01 or x+width > .99 or y+height > .99:
+                continue
             ray = unit(((x+width/2-.5)*packet.get('aspect_ratio',4/3)/fy,
                         (y+height/2-.5)/fy,1))
             world_ray = apply(orientation,ray)
@@ -142,6 +146,7 @@ class SearchSession:
         self.started = now
         self.last_time = None
         self.aligned_since = None
+        self.last_frame_at = None
         self.mapper.anchor = tuple(self.filtered)
         self.mapper.filtered = list(self.filtered)
         self.mapper.last_time = None
@@ -160,13 +165,17 @@ class SearchSession:
     def target(self, packet, now, pose=None):
         fresh_frame(packet, now)
         detected_at = packet.get('objects_at',packet['captured_at'])
-        if not math.isfinite(detected_at) or not 0 <= now-detected_at <= .35:
+        age_limit = 2.0 if packet.get('simulation') else .35
+        if not math.isfinite(detected_at) or not 0 <= now-detected_at <= age_limit:
             raise ValueError('Object detections are stale. Search stopped.')
         if not packet.get('object_model'):
             raise ValueError('Install object recognition, then restart the camera.')
         q = angles(pose if pose is not None else self.filtered)
         if self.state not in ('searching','centering'):
             return q
+        if packet['captured_at'] == self.last_frame_at:
+            return tuple(self.filtered) if self.hardware else q
+        self.last_frame_at = packet['captured_at']
         if now-self.started > 45:
             self.state = 'not_found'
             self.status = 'Search timed out. Point again or adjust the starting pose.'
