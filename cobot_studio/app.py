@@ -12,7 +12,8 @@ from .core import parse_program, preview, program, angles, Move, JointMove, LIMI
 from .viewer import ArmViewer, NAMES
 from .playback import sample
 from .hardware import Controller, usb_serial_port
-from .camera import Camera, setup_runtime
+from .camera import Camera, setup_runtime, setup_objects, setup_simulator
+from .search import PointingTracker, SearchSession, fresh_frame
 from .follow import FollowMapper
 from .rl import load_policy, policy_plan
 from .sequential import train_route, SCHEMA
@@ -30,6 +31,14 @@ class App:
         self.root = root
         self.controller = Controller()
         self.camera = Camera(Path(__file__).resolve().parent.parent)
+        self.sim_direction = tk.StringVar(value='Right')
+        self.sim_detector = tk.StringVar(value='Color targets')
+        self.sim_mount_backup = None
+        self.search_session = None
+        self.search_config = None
+        self.pointing = PointingTracker()
+        self.search_status = tk.StringVar(value='Start the wrist camera, then point with your index finger.')
+        self.search_list_key = None
         self.mirror_mapper = None
         self.mirror_neutral = None
         self.mirror_config = None
@@ -185,6 +194,7 @@ class App:
         tabs.add(scripting, text='Script')
         tabs.add(connection, text='Connect')
         self.build_mirror_tab(tabs)
+        self.build_search_tab(tabs)
         ttk.Label(sim, text='1. Set start A and end B', style='Heading.TLabel').pack(anchor='w')
         ttk.Label(sim, text='Adjust the sliders, then capture each pose.', wraplength=350).pack(anchor='w', pady=6)
         poses = ttk.Frame(sim)
@@ -251,6 +261,7 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after(100, self.poll)
         root.after(80, self.mirror_tick)
+        root.after(80, self.search_tick)
         root.bind('<Escape>', lambda event: self.stop(), add='+')
         self.scan()
 
@@ -313,6 +324,179 @@ class App:
         ttk.Button(body,text='Stop mirroring',command=self.stop).pack(anchor='w',pady=4)
         ttk.Label(body,text='Preview uses a virtual wrist camera; live control uses fresh measured joint positions and image feedback. Motion is bounded by joint limits, 3°/s targets and small physical steps. Stop or lost tracking ends robot output. Camera alignment and physical following need validation on your mount.',wraplength=350).pack(anchor='w',pady=8)
 
+    def build_search_tab(self, tabs):
+        panel = ttk.Frame(tabs)
+        tabs.add(panel,text='Point & Search')
+        canvas = tk.Canvas(panel,background='#000000',highlightthickness=0,width=390)
+        scrollbar = ttk.Scrollbar(panel,orient='vertical',command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right',fill='y')
+        canvas.pack(side='left',fill='both',expand=True)
+        page = ttk.Frame(canvas,padding=12)
+        window = canvas.create_window((0,0),window=page,anchor='nw')
+        page.bind('<Configure>',lambda event:canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',lambda event:canvas.itemconfigure(window,width=event.width))
+        ttk.Button(page,text='Install MuJoCo tabletop support',command=self.install_tabletop).pack(anchor='w',pady=3)
+        ttk.Button(page,text='Start single-camera tabletop simulation',command=self.start_tabletop).pack(anchor='w',pady=3)
+        ttk.Button(page,text='Export MuJoCo scene…',command=self.export_tabletop).pack(anchor='w',pady=3)
+        row = ttk.Frame(page)
+        row.pack(fill='x',pady=3)
+        ttk.Label(row,text='Scripted point').pack(side='left')
+        ttk.Combobox(row,textvariable=self.sim_direction,values=('Right','Left','Up','Down'),state='readonly',width=7).pack(side='left',padx=4)
+        ttk.Combobox(row,textvariable=self.sim_detector,values=('Color targets','Object model'),state='readonly',width=12).pack(side='left')
+        ttk.Label(page,text='Point, search, select, center').pack(anchor='w')
+        ttk.Label(page,text='Extend your index finger toward one side for half a second. The camera searches up to 25° in that approximate direction. Select a detected object to center it.',wraplength=350).pack(anchor='w',pady=6)
+        ttk.Button(page,text='Install object recognition',command=self.install_objects).pack(anchor='w',pady=4)
+        row = ttk.Frame(page)
+        row.pack(fill='x',pady=4)
+        ttk.Button(row,text='Start wrist camera',command=self.start_camera).pack(side='left')
+        ttk.Button(row,text='Stop camera',command=self.stop_camera).pack(side='left',padx=4)
+        self.search_view = ttk.Label(page,text='Uses the same wrist camera and mounting settings as Mirror')
+        self.search_view.pack(fill='x',pady=4)
+        ttk.Label(page,textvariable=self.search_status,wraplength=350).pack(anchor='w',pady=6)
+        ttk.Checkbutton(page,text='Robot output (off = simulate search)',variable=self.robot_output,command=self.change_mirror_output).pack(anchor='w',pady=4)
+        ttk.Button(page,text='Use pointing direction and search',command=self.start_search).pack(anchor='w',pady=4)
+        self.search_objects = tk.Listbox(page,height=4,background='#000000',foreground='#63e685',selectbackground='#173b23',exportselection=False)
+        self.search_objects.pack(fill='x',pady=4)
+        ttk.Button(page,text='Confirm selected object and center',command=self.confirm_search).pack(anchor='w',pady=4)
+        ttk.Button(page,text='Stop',command=self.stop).pack(anchor='w',pady=4)
+        ttk.Label(page,text='Simulation moves a virtual camera while the actual feed stays fixed. Objects enter view during a real camera sweep. This stage ends at centering; grasp position, table calibration and gripper control are pending.',wraplength=350).pack(anchor='w',pady=6)
+
+    def export_tabletop(self):
+        def export():
+            from .tabletop import scene_xml
+            destination = filedialog.asksaveasfilename(defaultextension='.xml',initialfile='cobot-point-search-tabletop.xml',filetypes=[('MuJoCo scene','*.xml')])
+            if destination:
+                Path(destination).write_text(scene_xml())
+                self.note('Saved tabletop scene: '+destination)
+        self.guard(export)
+
+    def install_tabletop(self):
+        def install():
+            if self.camera.process is not None:
+                raise ValueError('Stop the camera or simulator before installing support.')
+            self.task(lambda:setup_simulator(self.camera.root))
+        self.guard(install)
+
+    def start_tabletop(self):
+        def start():
+            if self.busy:
+                raise ValueError('Stop the current movement first.')
+            self.stop_camera()
+            self.robot_output.set(False)
+            self.mirror_mapper = None
+            self.search_session = None
+            self.pointing = PointingTracker()
+            self.sim_mount_backup = ([v.get() for v in self.mount_rpy],[v.get() for v in self.mount_xyz],self.camera_rotation.get())
+            for variable,value in zip(self.mount_rpy,(-90,0,0)):
+                variable.set(str(value))
+            for variable in self.mount_xyz:
+                variable.set('0')
+            self.camera_rotation.set('0')
+            self.viewer.set_pose((0,)*6)
+            self.camera.start_simulation()
+            self.search_status.set('MuJoCo · scripted pointing and RGB detection · one wrist camera')
+        self.guard(start)
+
+    def install_objects(self):
+        def install():
+            if self.camera.process is not None:
+                raise ValueError('Stop the camera before installing object recognition.')
+            self.task(lambda: setup_objects(self.camera.root))
+        self.guard(install)
+
+    def start_search(self):
+        def start():
+            if self.busy:
+                raise ValueError('Stop the current movement first.')
+            packet,error = self.camera.packet()
+            if error:
+                raise ValueError(error)
+            fresh_frame(packet,time.monotonic())
+            if not packet.get('object_model'):
+                raise ValueError('Install object recognition, then restart the camera.')
+            if not self.pointing.update(packet,time.monotonic()):
+                raise ValueError('Hold a clear sideways index-finger point for half a second.')
+            _,rpy,xyz,_,_,image_rotation,_ = self.mirror_settings()
+            anchor = self.current if self.robot_output.get() else self.viewer.pose
+            self.search_session = SearchSession(anchor,self.pointing.direction,time.monotonic(),rpy,xyz,image_rotation)
+            if self.camera.simulation:
+                self.search_session.hardware = True
+            self.search_config = self.mirror_settings()
+            self.search_list_key = None
+            self.mirror_mapper = None
+            if self.animation is not None:
+                self.root.after_cancel(self.animation)
+                self.animation = None
+            self.start_search_output()
+        self.guard(start)
+
+    def start_search_output(self):
+        if self.camera.simulation:
+            self.robot_output.set(False)
+            return
+        if not self.robot_output.get():
+            self.search_status.set('Simulation search started · camera feed remains fixed')
+            return
+        if not self.controller.robot or not self.armed.get():
+            self.search_session.state = 'stopped'
+            raise ValueError('Connect/read the robot and check the workspace acknowledgment first.')
+        if not messagebox.askyesno('Move wrist camera','Start a bounded camera search or center the confirmed object? Check camera mounting settings and clear the arm sweep. Keep the physical stop ready.'):
+            self.search_session.state = 'stopped'
+            return
+        session = self.search_session
+        self.task(lambda: self.controller.search(session,self.camera,self.cancel,
+                  lambda pose:self.events.put(('pose',pose))))
+
+    def confirm_search(self):
+        def confirm():
+            if self.busy or self.search_session is None:
+                raise ValueError('Finish the search and select a candidate first.')
+            if self.mirror_settings() != self.search_config:
+                raise ValueError('Camera settings changed. Start a new search.')
+            selection = self.search_objects.curselection()
+            if not selection:
+                raise ValueError('Select the intended object from the list.')
+            packet,error = self.camera.packet()
+            if error:
+                raise ValueError(error)
+            self.search_session.confirm(selection[0],packet,time.monotonic())
+            self.start_search_output()
+        self.guard(confirm)
+
+    def search_tick(self):
+        if self.camera.simulation:
+            try:
+                self.camera.set_simulation(self.viewer.pose,self.sim_direction.get(),self.sim_detector.get())
+            except ValueError as exc:
+                self.search_status.set(str(exc))
+        packet,error = self.camera.packet()
+        if self.camera_image is not None:
+            self.search_view.configure(image=self.camera_image,text='')
+        ready = self.pointing.update(packet,time.monotonic())
+        session = self.search_session
+        if session is not None:
+            if not self.busy and session.state in ('searching','centering'):
+                try:
+                    if self.mirror_settings() != self.search_config:
+                        raise ValueError('Camera settings changed. Start a new search.')
+                    if error:
+                        raise ValueError(error)
+                    target = session.target(packet,time.monotonic(),pose=self.viewer.pose if self.camera.simulation else None)
+                    self.viewer.set_pose(target)
+                except ValueError as exc:
+                    session.state = 'stopped'
+                    session.status = str(exc)
+            if session.state == 'choose' and self.search_list_key != id(session.candidates):
+                self.search_objects.delete(0,'end')
+                for index,item in enumerate(session.candidates):
+                    self.search_objects.insert('end',f"{index+1}. {item['label']} ({item['score']:.0%})")
+                self.search_list_key = id(session.candidates)
+            self.search_status.set(('MuJoCo · ' if self.camera.simulation else 'Robot · ' if session.hardware else 'Simulation · ')+session.status)
+        else:
+            self.search_status.set(error or ('Pointing direction ready · press Search' if ready else 'Show a sideways index-finger point for half a second.'))
+        self.root.after(80,self.search_tick)
+
     def mirror_settings(self):
         return (float(self.mirror_sensitivity.get()),tuple(float(v.get()) for v in self.mount_rpy),
                 tuple(float(v.get()) for v in self.mount_xyz),float(self.palm_distance.get()),
@@ -339,7 +523,19 @@ class App:
         self.mirror_enabled = False
         self.mirror_mapper = None
         self.mirror_neutral = None
+        if self.search_session is not None:
+            self.search_session.state = 'stopped'
+            self.search_session.status = 'Camera stopped'
+        self.cancel.set()
         self.camera.stop()
+        if self.sim_mount_backup is not None:
+            rpy,xyz,rotation = self.sim_mount_backup
+            for variable,value in zip(self.mount_rpy,rpy):
+                variable.set(value)
+            for variable,value in zip(self.mount_xyz,xyz):
+                variable.set(value)
+            self.camera_rotation.set(rotation)
+            self.sim_mount_backup = None
         self.mirror_status.set('Camera off · preview only')
         self.camera_view.configure(image='',text='Camera off')
         self.camera_image = None
@@ -348,6 +544,7 @@ class App:
         def calibrate():
             if self.busy:
                 raise ValueError('Stop movement before calibrating.')
+            self.search_session = None
             self.mirror_enabled = False
             self.mirror_neutral = self.camera.sample()
             sensitivity,rpy,xyz,distance,depth,image_rotation,center_only=self.mirror_settings()
@@ -406,12 +603,17 @@ class App:
         # Switching off cancels an active stream; switching on never starts one.
         self.mirror_run.clear()
         self.mirror_enabled = False
-        if self.mirror_live:
+        if self.mirror_live or (self.busy and self.search_session is not None):
             self.cancel.set()
+        if self.search_session is not None:
+            self.search_session.state = 'stopped'
+            self.search_session.status = 'Output changed. Start a new search.'
         self.mirror_status.set('Simulation only' if not self.robot_output.get() else 'Robot output selected · press Start to move')
 
     def enable_mirror(self):
         def enable():
+            if self.camera.simulation:
+                raise ValueError('Stop the simulator and start the real wrist camera before robot output.')
             if not self.robot_output.get():
                 raise ValueError('Robot output is off. Hand movements control simulation only.')
             if self.busy or not self.controller.robot or not self.armed.get() or self.mirror_neutral is None:
@@ -753,6 +955,9 @@ class App:
         self.guard(run)
 
     def stop(self):
+        if self.search_session is not None:
+            self.search_session.state = 'stopped'
+            self.search_session.status = 'Stopped'
         self.mirror_run.clear()
         self.mirror_enabled = False
         self.mirror_mapper = None

@@ -102,6 +102,8 @@ class Controller:
         """Continuous explicit-start session; one outstanding joint at a time."""
         from .mirror import MirrorMapper, GestureMapper
         from .follow import FollowMapper
+        if getattr(camera,'simulation',False):
+            raise ValueError('Simulated camera input cannot drive the physical robot.')
         if not self.robot or len(enabled) != 6 or not any(enabled):
             raise ValueError('Connect the arm and select at least one mirror joint.')
         following = False
@@ -177,6 +179,70 @@ class Controller:
                         mapping_state.filtered = list(last_follow_pose)
                 mapping_state.last_time = None
             hold.clear()
+            self.robot.stop()
+
+    def search(self, session, camera, cancel, report=lambda pose:None):
+        """Own USB for a bounded search or confirmed-object centering session."""
+        from .search import fresh_frame
+        if not self.robot:
+            raise ValueError('Connect the robot first.')
+        if getattr(camera,'simulation',False):
+            raise ValueError('Simulated camera input cannot drive the physical robot.')
+        session.hardware = True
+        session.max_rate = 2.0
+        session.mapper.max_rate = 2.0
+        try:
+            for method in ('is_power_on','is_all_servo_enable'):
+                query = getattr(self.robot,method,None)
+                if query is not None and query() == 0:
+                    raise ValueError('Motor power or servos are disabled. Check the physical stop.')
+            measured = self.read()
+            if max(abs(a-b) for a,b in zip(measured,session.filtered)) > 2:
+                raise ValueError('Robot differs from search pose. Read joints and start a new search.')
+            session.filtered = list(measured)
+            session.mapper.filtered = list(measured)
+            session.last_time = None
+            outstanding = None
+            while not cancel.is_set() and session.state in ('searching','centering'):
+                packet,error = camera.packet()
+                if error:
+                    raise ValueError(error)
+                fresh_frame(packet,time.monotonic())
+                measured = self.read()
+                report(measured)
+                if outstanding is not None:
+                    joint,value,issued = outstanding
+                    if abs(measured[joint]-value) > .08:
+                        if time.monotonic()-issued > 2:
+                            raise TimeoutError('Search feedback did not follow its command.')
+                        cancel.wait(.1)
+                        continue
+                    outstanding = None
+                target = session.target(packet,time.monotonic(),pose=measured)
+                if session.state not in ('searching','centering'):
+                    break
+                error,joint = max((abs(a-b),i) for i,(a,b) in enumerate(zip(target,measured)))
+                if error > .1:
+                    packet,camera_error = camera.packet()
+                    if camera_error:
+                        raise ValueError(camera_error)
+                    fresh_frame(packet,time.monotonic())
+                    if cancel.is_set() or session.state not in ('searching','centering'):
+                        break
+                    value = measured[joint]+max(-.5,min(.5,target[joint]-measured[joint]))
+                    self.robot.send_angle(joint+1,value,3)
+                    outstanding = (joint,value,time.monotonic())
+                cancel.wait(.1)
+            if cancel.is_set():
+                session.state = 'stopped'
+                session.status = 'Search stopped'
+            session.filtered = list(self.read())
+            return session.status
+        except Exception as exc:
+            session.state = 'stopped'
+            session.status = str(exc)
+            raise
+        finally:
             self.robot.stop()
 
     def verify(self, goal):

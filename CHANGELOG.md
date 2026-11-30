@@ -1,3 +1,13 @@
+## v0.7.0-beta.1 · Point & Search with single-camera MuJoCo tests
+
+- Added stable pointing direction capture, bounded search, candidate selection and confirmed-object centering.
+- Added local EfficientDet object recognition to the wrist-camera worker.
+- Added a MuJoCo tabletop source with one moving wrist RGB camera and dynamic colored objects.
+- Added explicit scripted-pointing and RGB color-target tests plus a separate general object-model option.
+- Added a standalone MJCF scene export for compatible MuJoCo viewers.
+- Simulated input cannot enter physical serial-control paths.
+- Grasp localization and gripper actuation are pending. Physical operation remains unvalidated.
+
 ## v0.6.0-beta.1 · Wrist-camera palm following
 
 - Replaced finger-selected joints in the UI with coordinated visual following.

@@ -31,10 +31,39 @@ def setup_runtime(root):
     return 'Local camera runtime installed. Start camera when ready.'
 
 
+OBJECT_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float32/1/efficientdet_lite0.tflite'
+
+
+def setup_objects(root):
+    root = Path(root)
+    if not (root/'.mirror-venv/bin/python').exists():
+        raise ValueError('Install camera support first.')
+    destination = root/'.mirror-data/efficientdet_lite0.tflite'
+    destination.parent.mkdir(exist_ok=True)
+    if not destination.exists():
+        temporary = destination.with_suffix('.download')
+        try:
+            with urllib.request.urlopen(OBJECT_MODEL_URL,timeout=30) as response, temporary.open('wb') as output:
+                shutil.copyfileobj(response,output)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return 'Object model installed. Restart the camera to enable recognition.'
+
+
+def setup_simulator(root):
+    python = Path(root)/'.mirror-venv/bin/python'
+    if not python.exists():
+        raise ValueError('Install camera support first.')
+    subprocess.run([str(python),'-m','pip','install','mujoco>=3.3,<4'],check=True,capture_output=True)
+    return 'MuJoCo tabletop support installed.'
+
+
 class Camera:
     def __init__(self, root):
         self.root = Path(root)
         self.process = None
+        self.simulation = False
         self.latest = None
         self.error = None
         self.lock = threading.Lock()
@@ -50,9 +79,31 @@ class Camera:
             raise ValueError('Camera rotation must be 0, 90, 180 or 270 degrees.')
         if type(index) is not int or not 0 <= index <= 10:
             raise ValueError('Camera number must be 0–10.')
+        self._start([str(python),'-m','cobot_studio.camera_worker',str(model),str(index),str(rotation)])
+
+    def start_simulation(self):
+        python = self.root/'.mirror-venv/bin/python'
+        if not python.exists():
+            raise ValueError('Install camera support first.')
+        self._start([str(python),'-m','cobot_studio.tabletop_worker',str(self.root/'.mirror-data')],simulation=True)
+
+    def set_simulation(self,pose,direction='Right',detector='Color targets'):
+        if not self.simulation or self.process is None:
+            return
+        try:
+            self.process.stdin.write(json.dumps({'pose':list(pose),'direction':direction,'detector':detector})+'\n')
+            self.process.stdin.flush()
+        except (BrokenPipeError,OSError):
+            raise ValueError('Simulator stopped. Restart the tabletop scene.')
+
+    def _start(self,command,simulation=False):
+        if self.process is not None:
+            raise ValueError('Stop the current camera first.')
         self.latest, self.error = None, None
-        process = subprocess.Popen([str(python),'-m','cobot_studio.camera_worker',str(model),str(index),str(rotation)],
-                                   cwd=self.root,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+        process = subprocess.Popen(command,cwd=self.root,stdout=subprocess.PIPE,
+                                   stdin=subprocess.PIPE if simulation else subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,text=True)
+        self.simulation = simulation
         self.process = process
         def read():
             try:
@@ -92,6 +143,7 @@ class Camera:
 
     def stop(self):
         process, self.process = self.process, None
+        self.simulation = False
         if process is not None:
             process.terminate()
             try:
@@ -99,6 +151,8 @@ class Camera:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=2)
+        if process is not None and process.stdin is not None:
+            process.stdin.close()
         with self.lock:
             self.latest = None
             self.error = None

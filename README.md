@@ -17,6 +17,25 @@ cobot-studio
 
 The launcher uses the code in this folder, so updates apply when you next open the app. It never connects or moves the arm automatically. This is source with a launcher, not a standalone bundled Python installation.
 
+## Point & Search and MuJoCo tabletop
+
+Open **Point & Search** and choose **Start single-camera tabletop simulation**.
+Use the default **Scripted point: Right** and **Color targets**. Once the direction
+is ready, choose **Use pointing direction and search**. A blue target starts
+outside the camera view. Select it when found and confirm to center it.
+
+The same search/selection/centering code runs on simulated wrist RGB and on the
+real wrist-camera feed. The simulator uses one camera, physics for tabletop
+objects and imposed joint poses. Scripted pointing exercises direction decoding;
+RGB color segmentation exercises image-based detection on colored test shapes.
+The general object detector is selectable separately. It is not validated on
+these rendered primitives. See [test scope and live setup](docs/POINT_SEARCH.md).
+
+**Export MuJoCo scene** saves a standalone MJCF XML scene for a compatible viewer
+or MuJoCoCAD import. Live pointing/search is an experimental software stage.
+It ends after object centering. Grasp localization and three-finger gripper
+control are pending.
+
 ## Wrist-camera hand following
 
 One webcam stays on the robot wrist. An open palm controls coordinated arm
